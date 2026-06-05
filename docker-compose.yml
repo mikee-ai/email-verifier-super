@@ -1,0 +1,86 @@
+name: super-verifier
+
+services:
+  reacher:
+    image: reacherhq/backend:v0.11.7
+    platform: linux/amd64
+    restart: unless-stopped
+    environment:
+      RCH__HTTP_HOST: 0.0.0.0
+      RCH__HTTP_PORT: "8080"
+      RCH__HELLO_NAME: ${HELLO_NAME:-spark.local}
+      RCH__FROM_EMAIL: ${FROM_EMAIL:-noreply@mikee.ai}
+      RCH__THROTTLE__MAX_REQUESTS_PER_MINUTE: "120"
+      RCH__THROTTLE__MAX_REQUESTS_PER_DAY: "20000"
+      RUST_LOG: reacher=info
+    expose:
+      - "8080"
+    ports:
+      - "127.0.0.1:8401:8080"
+    networks:
+      - default
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O- http://127.0.0.1:8080/v0/check_email --post-data='{\"to_email\":\"test@example.com\"}' --header='Content-Type: application/json' || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+
+  aftership:
+    build:
+      context: ./aftership
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      AFTERSHIP_ENABLE_SMTP: ${AFTERSHIP_ENABLE_SMTP:-false}
+      AFTERSHIP_ENABLE_CATCHALL: ${AFTERSHIP_ENABLE_CATCHALL:-false}
+      AFTERSHIP_HELLO_NAME: ${HELLO_NAME:-spark.local}
+      AFTERSHIP_FROM_EMAIL: ${FROM_EMAIL:-noreply@mikee.ai}
+    expose:
+      - "8080"
+    ports:
+      - "127.0.0.1:8402:8080"
+    networks:
+      - default
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O- http://127.0.0.1:8080/v1/health || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+
+  aggregator:
+    build:
+      context: ./aggregator
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      REACHER_URL: http://reacher:8080
+      AFTERSHIP_URL: http://aftership:8080
+      REDIS_URL: redis://cold-emailer-redis-1:6379/3
+      POSTGRES_DSN: postgresql://cold:cold@cold-emailer-postgres-1:5432/postgres
+      CACHE_TTL_VALID: "604800"
+      CACHE_TTL_INVALID: "86400"
+      ENGINE_TIMEOUT: "3"
+      LOG_LEVEL: INFO
+    ports:
+      - "0.0.0.0:8400:8000"
+    networks:
+      - default
+      - cold-emailer
+    depends_on:
+      - reacher
+      - aftership
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O- http://127.0.0.1:8000/health || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+networks:
+  default:
+    name: super-verifier_default
+  cold-emailer:
+    external: true
+    name: cold-emailer_default
